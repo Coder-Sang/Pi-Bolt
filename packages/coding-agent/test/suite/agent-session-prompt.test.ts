@@ -203,6 +203,43 @@ describe("AgentSession prompt characterization", () => {
 		});
 	});
 
+	it.each(["steer", "followUp"] as const)("keeps %s input IDs through queued image normalization", async (source) => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.session.agent.steeringMode = "all";
+		harness.session.agent.followUpMode = "all";
+		await harness.session[source]("same text", [{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" }], {
+			messageId: "private-image-input",
+		});
+		await harness.session[source]("same text", undefined, { messageId: "private-text-input" });
+		const requests: string[] = [];
+		const response = (context: TranscriptContext) => {
+			requests.push(JSON.stringify(context));
+			return fauxAssistantMessage("done");
+		};
+		harness.setResponses([response, response]);
+
+		await harness.session.prompt("start", { messageId: "private-initial-input" });
+
+		expect(processImage).toHaveBeenCalledTimes(1);
+		expect(harness.session.messages.filter((message) => message.role === "user")[1]?.content).toContainEqual({
+			type: "image",
+			data: Buffer.from("normalized").toString("base64"),
+			mimeType: "image/png",
+		});
+		expect(
+			harness
+				.eventsOfType("queue_update")
+				.flatMap((event) =>
+					event.tracking?.change.reason === "consume" ? [[...event.tracking.change.messageIds]] : [],
+				),
+		).toEqual([["private-image-input", "private-text-input"]]);
+		expect(harness.session.pendingMessageCount).toBe(0);
+		for (const serialized of [...requests, JSON.stringify(harness.sessionManager.getEntries())]) {
+			expect(serialized).not.toContain("private-");
+		}
+	});
+
 	it("expands skill commands before sending the prompt", async () => {
 		const tempDir = join(tmpdir(), `pi-skill-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
@@ -528,10 +565,12 @@ describe("AgentSession prompt characterization", () => {
 
 			await Promise.all([
 				harness.session.prompt("first", {
+					messageId: "first-id",
 					streamingBehavior: "followUp",
 					preflightResult: (verdict) => verdicts.push(verdict),
 				}),
 				harness.session.prompt("second", {
+					messageId: "second-id",
 					streamingBehavior: "followUp",
 					preflightResult: (verdict) => verdicts.push(verdict),
 				}),
@@ -539,6 +578,18 @@ describe("AgentSession prompt characterization", () => {
 
 			expect(verdicts.sort()).toEqual(["queued", "started"]);
 			expect(agentStarts).toBe(1);
+			expect(
+				harness.eventsOfType("queue_update").flatMap((event) => {
+					const change = event.tracking?.change;
+					return change && change.reason !== "clear"
+						? [{ reason: change.reason, ids: change.messageIds.filter((id) => id !== null) }]
+						: [];
+				}),
+			).toEqual([
+				{ reason: "enqueue", ids: ["second-id"] },
+				{ reason: "prompt_start", ids: ["first-id"] },
+				{ reason: "consume", ids: ["second-id"] },
+			]);
 			expect(
 				harness.session.messages
 					.filter((message) => message.role === "user" || message.role === "assistant")
