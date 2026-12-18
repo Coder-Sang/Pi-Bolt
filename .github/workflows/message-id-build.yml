@@ -1,0 +1,53 @@
+name: Message ID test build
+
+on:
+  push:
+    branches: [feature/message-id-1.4.9]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    if: github.repository == 'Coder-Sang/Pi-Bolt'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build with the verified upstream runtime
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(cat VERSION)" = 1.4.9
+          scripts/fetch-runtime.sh --version bolt-v1.4.9
+          scripts/prepare-pi.sh
+          scripts/build-pi.sh --cpu baseline --out out/pi-bolt-linux-amd64
+      - name: Verify AOT and RPC from the packed executable
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          tar -C out -czf artifacts/pi-bolt-1.4.9-message-id-linux-amd64.tar.gz pi-bolt-linux-amd64
+          unpack="$(mktemp -d)"
+          trap 'rm -rf -- "$unpack"' EXIT
+          tar -C "$unpack" -xzf artifacts/pi-bolt-1.4.9-message-id-linux-amd64.tar.gz
+          test_bin="$unpack/pi-bolt-linux-amd64/pi"
+          version="$(cd "$unpack" && BUN_STATIC_HEAP_VERBOSE=1 "$test_bin" --version 2>&1)"
+          printf '%s\n' "$version"
+          grep -Fq '1.10.0' <<<"$version"
+          grep -Fq 'Pi-Bolt 1.4.9' <<<"$version"
+          grep -Fq 'image registered: true' <<<"$version"
+          PYTHONUNBUFFERED=1 python3 tests/pi/rpc-message-id.py "$test_bin" -v
+          printf 'source_commit=%s\nupstream_bolt=1.4.9\npi=1.10.0\nplatform=linux-amd64\n' "$GITHUB_SHA" > artifacts/BUILD.txt
+          (cd artifacts && sha256sum pi-bolt-1.4.9-message-id-linux-amd64.tar.gz BUILD.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-bolt-1.4.9-message-id-linux-amd64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
